@@ -17,6 +17,11 @@
  *
  * Two directories are tested.
  * First directory has all flags set. Second directory has no flags set.
+ *
+ * An attribute reported in stx_attributes_mask is not necessarily settable
+ * with FS_IOC_SETFLAGS, so attributes rejected with EOPNOTSUPP are skipped.
+ * For example ntfs3 reports STATX_ATTR_COMPRESSED but its fileattr_set()
+ * only accepts FS_IMMUTABLE_FL, FS_APPEND_FL and FS_NODUMP_FL.
  */
 
 #define _GNU_SOURCE
@@ -32,6 +37,17 @@
 
 static int fd, clear_flags;
 static int supp_compr = 1, supp_append = 1, supp_immutable = 1, supp_nodump = 1;
+
+static const struct {
+	const char *name;
+	int fs_flag;
+	int *supp;
+} attr_list[] = {
+	{"FS_COMPR_FL", FS_COMPR_FL, &supp_compr},
+	{"FS_APPEND_FL", FS_APPEND_FL, &supp_append},
+	{"FS_IMMUTABLE_FL", FS_IMMUTABLE_FL, &supp_immutable},
+	{"FS_NODUMP_FL", FS_NODUMP_FL, &supp_nodump},
+};
 
 static void run(unsigned int flag)
 {
@@ -83,7 +99,8 @@ static void run(unsigned int flag)
 
 static void caid_flags_setup(void)
 {
-	int attr, ret;
+	int attr, orig_attr, probe_attr, ret;
+	unsigned int i;
 
 	fd = SAFE_OPEN(TESTDIR_FLAGGED, O_RDONLY | O_DIRECTORY);
 
@@ -101,18 +118,43 @@ static void caid_flags_setup(void)
 		tst_brk(TBROK | TERRNO, "ioctl(%i, FS_IOC_GETFLAGS, ...)", fd);
 	}
 
-	if (supp_compr)
-		attr |= FS_COMPR_FL;
-	if (supp_append)
-		attr |= FS_APPEND_FL;
-	if (supp_immutable)
-		attr |= FS_IMMUTABLE_FL;
-	if (supp_nodump)
-		attr |= FS_NODUMP_FL;
+	/*
+	 * stx_attributes_mask only says that the filesystem is able to report
+	 * an attribute, it does not imply that FS_IOC_SETFLAGS can set it, so
+	 * probe each attribute and drop the ones rejected with EOPNOTSUPP.
+	 *
+	 * Every probe starts from the original flags and restores them
+	 * afterwards, because no flag can be added to an inode which is
+	 * already immutable.
+	 */
+	orig_attr = attr;
 
-	ret = ioctl(fd, FS_IOC_SETFLAGS, &attr);
-	if (ret < 0)
-		tst_brk(TBROK | TERRNO, "ioctl(%i, FS_IOC_SETFLAGS, %i)", fd, attr);
+	for (i = 0; i < ARRAY_SIZE(attr_list); i++) {
+		if (!*attr_list[i].supp)
+			continue;
+
+		probe_attr = orig_attr | attr_list[i].fs_flag;
+
+		ret = ioctl(fd, FS_IOC_SETFLAGS, &probe_attr);
+		if (!ret) {
+			attr |= attr_list[i].fs_flag;
+			SAFE_IOCTL(fd, FS_IOC_SETFLAGS, &orig_attr);
+			continue;
+		}
+
+		if (errno != EOPNOTSUPP) {
+			tst_brk(TBROK | TERRNO, "ioctl(%i, FS_IOC_SETFLAGS, %i)",
+				fd, probe_attr);
+		}
+
+		*attr_list[i].supp = 0;
+		tst_res(TCONF, "filesystem cannot set %s", attr_list[i].name);
+	}
+
+	if (!(supp_compr || supp_append || supp_immutable || supp_nodump))
+		tst_brk(TCONF, "filesystem cannot set any of the tested attrs");
+
+	SAFE_IOCTL(fd, FS_IOC_SETFLAGS, &attr);
 
 	clear_flags = 1;
 }
