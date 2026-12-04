@@ -81,7 +81,7 @@ static void run(unsigned int flag)
 	}
 }
 
-static void caid_flags_setup(void)
+static int caid_flags_setup(void)
 {
 	int attr, ret;
 
@@ -111,10 +111,25 @@ static void caid_flags_setup(void)
 		attr |= FS_NODUMP_FL;
 
 	ret = ioctl(fd, FS_IOC_SETFLAGS, &attr);
+
+	/* e.g. ntfs3 reports STATX_ATTR_COMPRESSED but can't set FS_COMPR_FL */
+	if (ret < 0 && errno == EOPNOTSUPP && supp_compr) {
+		tst_res(TCONF, "filesystem can't set FS_COMPR_FL");
+		supp_compr = 0;
+
+		if (!(supp_append || supp_immutable || supp_nodump))
+			return -1;
+
+		attr &= ~FS_COMPR_FL;
+		ret = ioctl(fd, FS_IOC_SETFLAGS, &attr);
+	}
+
 	if (ret < 0)
 		tst_brk(TBROK | TERRNO, "ioctl(%i, FS_IOC_SETFLAGS, %i)", fd, attr);
 
 	clear_flags = 1;
+
+	return 0;
 }
 
 static void setup(void)
@@ -145,11 +160,10 @@ static void setup(void)
 		supp_nodump = 0;
 		tst_res(TCONF, "filesystem doesn't support FS_NODUMP_FL");
 	}
-	if (!(supp_compr || supp_append || supp_immutable || supp_nodump))
+	if (!(supp_compr || supp_append || supp_immutable || supp_nodump) ||
+	    caid_flags_setup())
 		tst_brk(TCONF,
 			"filesystem doesn't support the above any attr, skip it");
-
-	caid_flags_setup();
 }
 
 static void cleanup(void)
